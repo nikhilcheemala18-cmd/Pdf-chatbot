@@ -1,0 +1,24 @@
+# Python
+backend/venv/
+backend/__pycache__/
+*.pyc
+
+# Environment Variables
+backend/.env
+
+# React
+frontend/node_modules/
+frontend/dist/
+
+# VS Code
+.vscode/
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Chroma Vector DB
+backend/chroma_db/
+
+# Uploads (optional)
+backend/uploads/
