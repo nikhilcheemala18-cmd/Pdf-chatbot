@@ -4,37 +4,52 @@ from pathlib import Path
 import shutil
 
 from app.services.pdf_service import extract_pdf_text
+from app.services.chunk_service import chunk_text
+from app.services.vector_store_service import get_vector_store
 
-app=FastAPI()
+app = FastAPI()
+
+vector_store = get_vector_store()
+
 
 class HelloRequest(BaseModel):
-    name:str
+    name: str
+
 
 @app.get("/")
 def home():
-    return{
-        "status":"Running",
-        "message":"Pdf chatbot backend"
+    return {
+        "status": "Running",
+        "message": "PDF Chatbot Backend"
     }
+
 
 @app.post("/hello")
-def say_hello(request:HelloRequest):
-    return{
-        "message":f"hello {request.name}"
+def say_hello(request: HelloRequest):
+    return {
+        "message": f"Hello {request.name}"
     }
 
+
 @app.post("/upload")
-def upload_pdf(file:UploadFile=File(...)):
-    upload_dir=Path("uploads")
+def upload_pdf(file: UploadFile = File(...)):
+    upload_dir = Path("uploads")
+    upload_dir.mkdir(exist_ok=True)
 
-    file_path=upload_dir/file.filename
+    file_path = upload_dir / file.filename
 
-    with open(file_path,"wb") as buffer:
-        shutil.copyfileobj(file.file,buffer)
+    with open(file_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+
     pdf_data = extract_pdf_text(file_path)
-    return{
-        "filename":file.filename,
+
+    chunks = chunk_text(pdf_data["text"])
+
+    vector_store.add_documents(chunks)
+
+    return {
+        "filename": file.filename,
         "pages": pdf_data["pages"],
-        "metadata": pdf_data["metadata"],
-        "text": pdf_data["text"]
+        "total_chunks": len(chunks),
+        "message": "Document stored successfully in ChromaDB"
     }
