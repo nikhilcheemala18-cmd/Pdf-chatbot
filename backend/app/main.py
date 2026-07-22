@@ -47,7 +47,7 @@ def upload_pdf(file: UploadFile = File(...)):
 
     pdf_data = extract_pdf_text(file_path)
 
-    chunks = chunk_text(pdf_data["text"])
+    chunks = chunk_text(pdf_data["page_data"],file.filename)
 
     vector_store.add_documents(chunks)
 
