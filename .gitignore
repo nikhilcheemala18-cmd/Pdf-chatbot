@@ -1,14 +1,15 @@
 # Python
 backend/venv/
-backend/__pycache__/
+**/__pycache__/
 *.pyc
+.pytest_cache/
 
 # Environment Variables
 backend/.env
 
 # React
-frontend/node_modules/
-frontend/dist/
+client/node_modules/
+client/dist/
 
 # VS Code
 .vscode/
@@ -22,3 +23,6 @@ backend/chroma_db/
 
 # Uploads (optional)
 backend/uploads/
+
+# SQLite session/document/message database
+backend/app.db

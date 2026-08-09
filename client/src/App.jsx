@@ -1,335 +1,425 @@
-import { useMemo, useRef, useState } from 'react'
-import './App.css'
+import React, { useState, useRef, useEffect, useCallback } from "react";
+import "./App.css";
+import { createSession, getSession, uploadPDF, removeDocument, askQuestion } from "./api";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_DOCUMENTS = 3;
+const SESSION_STORAGE_KEY = "pdfChatSessionId";
 
-const initialMessages = [
-  {
-    id: crypto.randomUUID(),
-    role: 'assistant',
-    content: 'Upload one or more PDFs, then ask a question about their contents.',
-  },
-]
-
-const formatBytes = (bytes) => {
-  if (!bytes) return '0 B'
-
-  const units = ['B', 'KB', 'MB', 'GB']
-  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
-  const value = bytes / 1024 ** exponent
-
-  return `${value.toFixed(value >= 10 || exponent === 0 ? 0 : 1)} ${units[exponent]}`
+function validatePdfFile(file) {
+  if (!file) {
+    return "No file was selected.";
+  }
+  const nameIsPdf = file.name && file.name.toLowerCase().endsWith(".pdf");
+  const typeIsPdf = file.type === "application/pdf";
+  if (!nameIsPdf || !typeIsPdf) {
+    return "Only PDF files are supported.";
+  }
+  if (file.size > MAX_FILE_SIZE_BYTES) {
+    return "File is too large. Please upload a PDF under 25 MB.";
+  }
+  return null;
 }
 
-const getFileKey = (file) => `${file.name}-${file.size}-${file.lastModified}`
+function formatPageRange(source) {
+  if (source.page_start == null) return null;
+  if (source.page_end != null && source.page_end !== source.page_start) {
+    return `Pages ${source.page_start}–${source.page_end}`;
+  }
+  return `Page ${source.page_start}`;
+}
 
-const SendIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="m4 11.5 15-7-4.6 15-3.1-6.1L4 11.5Z" />
-    <path d="m11.3 13.4 7.7-8.9" />
-  </svg>
-)
+export default function App() {
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [bootError, setBootError] = useState("");
+  const [sessionId, setSessionId] = useState(null);
 
-const UploadIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M12 15V4" />
-    <path d="m7.5 8.5 4.5-4.5 4.5 4.5" />
-    <path d="M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15" />
-  </svg>
-)
+  const [documents, setDocuments] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadNotice, setUploadNotice] = useState("");
+  const [isDragOver, setIsDragOver] = useState(false);
 
-const FileIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M7 3.5h6.5L18 8v12.5H7V3.5Z" />
-    <path d="M13.5 3.5V8H18" />
-    <path d="M9.5 13h5" />
-    <path d="M9.5 16h5" />
-  </svg>
-)
+  const [messages, setMessages] = useState([]); // { role, content, sources }
+  const [inputValue, setInputValue] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [queryError, setQueryError] = useState("");
 
-const TrashIcon = () => (
-  <svg viewBox="0 0 24 24" aria-hidden="true">
-    <path d="M5 7h14" />
-    <path d="M9 7V5h6v2" />
-    <path d="M8 10v9" />
-    <path d="M12 10v9" />
-    <path d="M16 10v9" />
-    <path d="m7 7 1 14h8l1-14" />
-  </svg>
-)
+  const fileInputRef = useRef(null);
+  const messagesEndRef = useRef(null);
+  const textareaRef = useRef(null);
 
-function App() {
-  const fileInputRef = useRef(null)
-  const chatEndRef = useRef(null)
-  const [files, setFiles] = useState([])
-  const [messages, setMessages] = useState(initialMessages)
-  const [question, setQuestion] = useState('')
-  const [isDragging, setIsDragging] = useState(false)
-  const [isUploading, setIsUploading] = useState(false)
-  const [isAnswering, setIsAnswering] = useState(false)
-  const [uploadState, setUploadState] = useState(null)
-  const [error, setError] = useState('')
+  const hasIndexedDocument = documents.some((doc) => doc.status === "indexed");
+  const atDocumentLimit = documents.length >= MAX_DOCUMENTS;
 
-  const totalSize = useMemo(
-    () => files.reduce((total, file) => total + file.size, 0),
-    [files],
-  )
+  const loadSessionState = (session) => {
+    setSessionId(session.session_id);
+    setDocuments(session.documents || []);
+    setMessages(
+      (session.messages || []).map((m) => ({
+        role: m.role,
+        content: m.content,
+        sources: m.sources || [],
+      }))
+    );
+  };
 
-  const canAsk = Boolean(question.trim()) && files.length > 0 && !isUploading && !isAnswering
-
-  const addFiles = (incomingFiles) => {
-    const pdfFiles = Array.from(incomingFiles).filter(
-      (file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'),
-    )
-
-    if (!pdfFiles.length) {
-      setError('Please choose PDF files only.')
-      return
+  const bootstrapSession = useCallback(async () => {
+    setBootstrapping(true);
+    setBootError("");
+    try {
+      const storedId = localStorage.getItem(SESSION_STORAGE_KEY);
+      let session = storedId ? await getSession(storedId) : null;
+      if (!session) {
+        session = await createSession();
+        localStorage.setItem(SESSION_STORAGE_KEY, session.session_id);
+      }
+      loadSessionState(session);
+    } catch (err) {
+      setBootError(err.message || "Could not start a session.");
+    } finally {
+      setBootstrapping(false);
     }
+  }, []);
 
-    setFiles((currentFiles) => {
-      const existingKeys = new Set(currentFiles.map(getFileKey))
-      const nextFiles = pdfFiles.filter((file) => !existingKeys.has(getFileKey(file)))
-      return [...currentFiles, ...nextFiles]
-    })
-    setUploadState(null)
-    setError('')
-  }
+  const hasBootstrapped = useRef(false);
+  useEffect(() => {
+    // Guard against StrictMode's double-invoked mount effect in dev, which
+    // would otherwise race two bootstrapSession() calls and create two
+    // separate sessions before either write to localStorage lands.
+    if (hasBootstrapped.current) return;
+    hasBootstrapped.current = true;
+    bootstrapSession();
+  }, [bootstrapSession]);
 
-  const removeFile = (fileToRemove) => {
-    setFiles((currentFiles) => currentFiles.filter((file) => getFileKey(file) !== getFileKey(fileToRemove)))
-    setUploadState(null)
-  }
+  useEffect(() => {
+    if (messagesEndRef.current) {
+      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, asking]);
 
-  const uploadFiles = async () => {
-    if (!files.length) return null
+  const handleNewChat = async () => {
+    try {
+      const session = await createSession();
+      localStorage.setItem(SESSION_STORAGE_KEY, session.session_id);
+      loadSessionState(session);
+      setInputValue("");
+      setUploadError("");
+      setUploadNotice("");
+      setQueryError("");
+    } catch (err) {
+      setUploadError(err.message || "Could not start a new chat.");
+    }
+  };
 
-    setIsUploading(true)
-    setError('')
+  const handleFile = useCallback(
+    async (file) => {
+      setUploadError("");
+      setUploadNotice("");
+
+      if (atDocumentLimit) {
+        setUploadError(`This chat already has ${MAX_DOCUMENTS} documents. Remove one or start a new chat.`);
+        return;
+      }
+
+      const validationError = validatePdfFile(file);
+      if (validationError) {
+        setUploadError(validationError);
+        return;
+      }
+
+      setUploading(true);
+      try {
+        const result = await uploadPDF(file, sessionId);
+        setDocuments(result.documents || []);
+        if (result.status === "no_extractable_text") {
+          setUploadNotice(result.message);
+        }
+      } catch (err) {
+        setUploadError(err.message || "Something went wrong while uploading the file.");
+      } finally {
+        setUploading(false);
+      }
+    },
+    [sessionId, atDocumentLimit]
+  );
+
+  const handleRemoveDocument = async (documentId) => {
+    setUploadError("");
+    setUploadNotice("");
+    try {
+      const result = await removeDocument(documentId, sessionId);
+      setDocuments(result.documents || []);
+    } catch (err) {
+      setUploadError(err.message || "Could not remove that document.");
+    }
+  };
+
+  const onFileInputChange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) {
+      handleFile(file);
+    }
+    e.target.value = "";
+  };
+
+  const onDrop = (e) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    if (atDocumentLimit || uploading) return;
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) {
+      handleFile(file);
+    }
+  };
+
+  const onDragOver = (e) => {
+    e.preventDefault();
+    if (atDocumentLimit || uploading) return;
+    setIsDragOver(true);
+  };
+
+  const onDragLeave = (e) => {
+    e.preventDefault();
+    setIsDragOver(false);
+  };
+
+  const onBrowseClick = () => {
+    if (atDocumentLimit || uploading) return;
+    fileInputRef.current && fileInputRef.current.click();
+  };
+
+  const handleSend = async () => {
+    const trimmed = inputValue.trim();
+    if (!trimmed || asking || !hasIndexedDocument) return;
+
+    setQueryError("");
+    setMessages((prev) => [...prev, { role: "user", content: trimmed, sources: [] }]);
+    setInputValue("");
+    setAsking(true);
+
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
 
     try {
-      const formData = new FormData()
-      files.forEach((file) => formData.append('files', file))
-
-      const response = await fetch(`${API_BASE_URL}/upload`, {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!response.ok) {
-        throw new Error(`Upload failed with status ${response.status}`)
-      }
-
-      const data = await response.json()
-      setUploadState(data)
-      return data
-    } catch (uploadError) {
-      setError(uploadError.message || 'Could not upload the selected PDFs.')
-      return null
+      const result = await askQuestion(trimmed, sessionId);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", content: result.answer, sources: result.sources || [] },
+      ]);
+    } catch (err) {
+      setQueryError(err.message || "Something went wrong while getting the answer.");
     } finally {
-      setIsUploading(false)
+      setAsking(false);
     }
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
+    }
+  };
+
+  const onInputChange = (e) => {
+    setInputValue(e.target.value);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
+    }
+  };
+
+  if (bootstrapping) {
+    return (
+      <div className="app-shell app-shell-centered">
+        <div className="boot-message">Starting your session…</div>
+      </div>
+    );
   }
 
-  const askQuestion = async (event) => {
-    event.preventDefault()
-
-    const trimmedQuestion = question.trim()
-    if (!trimmedQuestion || !files.length) return
-
-    const userMessage = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: trimmedQuestion,
-    }
-
-    setMessages((currentMessages) => [...currentMessages, userMessage])
-    setQuestion('')
-    setIsAnswering(true)
-    setError('')
-
-    try {
-      const activeUploadState = uploadState || (await uploadFiles())
-
-      if (!activeUploadState) {
-        setIsAnswering(false)
-        return
-      }
-
-      const response = await fetch(`${API_BASE_URL}/chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          question: trimmedQuestion,
-          session_id: activeUploadState.session_id,
-          document_id: activeUploadState.document_id,
-          file_ids: activeUploadState.file_ids,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error(`Chat request failed with status ${response.status}`)
-      }
-
-      const data = await response.json()
-      const answer = data.answer || data.message || 'I received a response, but it did not include an answer field.'
-
-      setMessages((currentMessages) => [
-        ...currentMessages,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          content: answer,
-        },
-      ])
-    } catch (chatError) {
-      setError(chatError.message || 'Could not send the question to the API.')
-      setMessages((currentMessages) => [
-        ...currentMessages,
-        {
-          id: crypto.randomUUID(),
-          role: 'assistant',
-          content: 'The API request failed. Check that FastAPI is running and that /upload and /chat match the frontend contract.',
-        },
-      ])
-    } finally {
-      setIsAnswering(false)
-      requestAnimationFrame(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }))
-    }
+  if (bootError) {
+    return (
+      <div className="app-shell app-shell-centered">
+        <div className="boot-message">
+          <p>{bootError}</p>
+          <button className="send-button" onClick={bootstrapSession}>
+            Retry
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
-    <main className="app-shell">
-      <section className="workspace" aria-label="PDF chatbot workspace">
-        <aside className="sidebar" aria-label="Document controls">
-          <div className="brand-block">
-            <div className="brand-mark">PDF</div>
-            <div>
-              <h1>PDF Chatbot</h1>
-              <p>Upload documents and query your FastAPI RAG service.</p>
-            </div>
-          </div>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <div className="sidebar-logo">PDF Chat</div>
+          <p className="sidebar-subtitle">Ask questions about your documents</p>
+        </div>
 
-          <div
-            className={`dropzone ${isDragging ? 'dropzone-active' : ''}`}
-            onDragOver={(event) => {
-              event.preventDefault()
-              setIsDragging(true)
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={(event) => {
-              event.preventDefault()
-              setIsDragging(false)
-              addFiles(event.dataTransfer.files)
-            }}
-          >
-            <UploadIcon />
-            <strong>Drop PDF files here</strong>
-            <span>or browse from your device</span>
-            <button type="button" className="secondary-button" onClick={() => fileInputRef.current?.click()}>
-              Choose PDFs
-            </button>
-            <input
-              ref={fileInputRef}
-              className="visually-hidden"
-              type="file"
-              accept="application/pdf,.pdf"
-              multiple
-              onChange={(event) => addFiles(event.target.files)}
-            />
-          </div>
-
-          <div className="file-panel">
-            <div className="panel-heading">
-              <span>Files</span>
-              <span>{files.length ? `${files.length} selected` : 'None selected'}</span>
+        <div className="sidebar-content">
+          <div className="doc-panel">
+            <div className="doc-panel-header">
+              <span>Documents {documents.length}/{MAX_DOCUMENTS}</span>
+              <button className="new-chat-button" onClick={handleNewChat}>
+                New Chat
+              </button>
             </div>
 
-            <div className="file-list">
-              {files.length === 0 ? (
-                <p className="empty-state">Your selected PDFs will appear here.</p>
-              ) : (
-                files.map((file) => (
-                  <div className="file-row" key={getFileKey(file)}>
-                    <FileIcon />
-                    <div>
-                      <strong>{file.name}</strong>
-                      <span>{formatBytes(file.size)}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label={`Remove ${file.name}`}
-                      title={`Remove ${file.name}`}
-                      onClick={() => removeFile(file)}
+            {documents.length > 0 && (
+              <ul className="doc-list">
+                {documents.map((doc) => (
+                  <li key={doc.id} className="doc-list-item">
+                    <span
+                      className={`doc-status-icon ${doc.status !== "indexed" ? "doc-status-icon-warning" : ""}`}
+                      title={doc.status}
                     >
-                      <TrashIcon />
+                      {doc.status === "indexed" ? "✓" : "⚠"}
+                    </span>
+                    <span className="doc-filename" title={doc.filename}>
+                      {doc.filename}
+                    </span>
+                    <button
+                      className="doc-remove-btn"
+                      aria-label={`Remove ${doc.filename}`}
+                      onClick={() => handleRemoveDocument(doc.id)}
+                    >
+                      ×
                     </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="file-summary">
-              <span>Total size</span>
-              <strong>{formatBytes(totalSize)}</strong>
-            </div>
-          </div>
-
-          {error ? <p className="error-message">{error}</p> : null}
-        </aside>
-
-        <section className="chat-panel" aria-label="Chat">
-          <header className="chat-header">
-            <div>
-              <span className="eyebrow">Document Q&A</span>
-              <h2>Ask questions from your PDFs</h2>
-            </div>
-            <div className={`status-pill ${uploadState ? 'ready' : ''}`}>
-              {uploadState ? 'Indexed for this session' : 'Waiting for upload'}
-            </div>
-          </header>
-
-          <div className="messages" aria-live="polite">
-            {messages.map((message) => (
-              <article className={`message ${message.role}`} key={message.id}>
-                <span>{message.role === 'user' ? 'You' : 'Assistant'}</span>
-                <p>{message.content}</p>
-              </article>
-            ))}
-
-            {(isUploading || isAnswering) && (
-              <article className="message assistant">
-                <span>Assistant</span>
-                <p>{isUploading ? 'Uploading PDFs to FastAPI...' : 'Reading the documents and preparing an answer...'}</p>
-              </article>
+                  </li>
+                ))}
+              </ul>
             )}
-            <div ref={chatEndRef} />
+
+            {!atDocumentLimit && (
+              <div
+                className={`dropzone dropzone-compact ${isDragOver ? "dropzone-active" : ""} ${
+                  uploading ? "dropzone-disabled" : ""
+                }`}
+                onDrop={onDrop}
+                onDragOver={onDragOver}
+                onDragLeave={onDragLeave}
+                onClick={onBrowseClick}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/pdf"
+                  className="dropzone-input"
+                  onChange={onFileInputChange}
+                  disabled={uploading}
+                />
+                <p className="dropzone-text">
+                  {uploading ? "Uploading and indexing…" : "+ Add PDF"}
+                </p>
+                {!uploading && <p className="dropzone-subtext">drag & drop or click</p>}
+                {uploading && (
+                  <div className="spinner" role="status" aria-label="Uploading">
+                    <div className="spinner-circle"></div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {uploadError && (
+              <div className="error-message" role="alert">
+                {uploadError}
+              </div>
+            )}
+            {uploadNotice && (
+              <div className="notice-message" role="status">
+                {uploadNotice}
+              </div>
+            )}
           </div>
+        </div>
+      </aside>
 
-          <form className="composer" onSubmit={askQuestion}>
-            <textarea
-              value={question}
-              placeholder="Ask something like: What are the main takeaways from this document?"
-              onChange={(event) => setQuestion(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  askQuestion(event)
-                }
-              }}
-              rows={2}
-            />
-            <button type="submit" className="send-button" aria-label="Send question" title="Send question" disabled={!canAsk}>
-              <SendIcon />
-            </button>
-          </form>
-        </section>
-      </section>
-    </main>
-  )
+      <main className="chat-area">
+        <div className="chat-messages">
+          {messages.length === 0 && (
+            <div className="empty-state">
+              {hasIndexedDocument
+                ? "Your documents are ready. Ask a question to get started."
+                : "Upload a PDF to start chatting with it."}
+            </div>
+          )}
+
+          {messages.map((msg, idx) => (
+            <div
+              key={idx}
+              className={`message-row ${
+                msg.role === "user" ? "message-row-user" : "message-row-assistant"
+              }`}
+            >
+              <div
+                className={`message-bubble ${
+                  msg.role === "user" ? "message-bubble-user" : "message-bubble-assistant"
+                }`}
+              >
+                {msg.content}
+                {msg.sources && msg.sources.length > 0 && (
+                  <div className="sources-block">
+                    <div className="sources-title">Sources:</div>
+                    <ul className="sources-list">
+                      {msg.sources.map((source, sourceIdx) => (
+                        <li key={sourceIdx}>
+                          {source.filename}
+                          {formatPageRange(source) ? ` — ${formatPageRange(source)}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {asking && (
+            <div className="message-row message-row-assistant">
+              <div className="message-bubble message-bubble-assistant typing-indicator">
+                <span className="typing-dot"></span>
+                <span className="typing-dot"></span>
+                <span className="typing-dot"></span>
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {queryError && (
+          <div className="error-message error-message-chat" role="alert">
+            {queryError}
+          </div>
+        )}
+
+        <div className="chat-input-bar">
+          <textarea
+            ref={textareaRef}
+            className="chat-input"
+            placeholder={
+              hasIndexedDocument
+                ? "Ask a question about your documents…"
+                : "Upload a PDF to start chatting"
+            }
+            value={inputValue}
+            onChange={onInputChange}
+            onKeyDown={onKeyDown}
+            disabled={!hasIndexedDocument || asking}
+            rows={1}
+          />
+          <button
+            className="send-button"
+            onClick={handleSend}
+            disabled={!hasIndexedDocument || asking || !inputValue.trim()}
+          >
+            {asking ? "Sending…" : "Send"}
+          </button>
+        </div>
+      </main>
+    </div>
+  );
 }
-
-export default App
