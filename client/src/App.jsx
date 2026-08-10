@@ -44,6 +44,7 @@ export default function App() {
   const [inputValue, setInputValue] = useState("");
   const [asking, setAsking] = useState(false);
   const [queryError, setQueryError] = useState("");
+  const [expandedSources, setExpandedSources] = useState(() => new Set());
 
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
@@ -215,6 +216,18 @@ export default function App() {
     }
   };
 
+  const toggleSources = (idx) => {
+    setExpandedSources((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) {
+        next.delete(idx);
+      } else {
+        next.add(idx);
+      }
+      return next;
+    });
+  };
+
   const onKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -362,15 +375,23 @@ export default function App() {
                 {msg.content}
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="sources-block">
-                    <div className="sources-title">Sources:</div>
-                    <ul className="sources-list">
-                      {msg.sources.map((source, sourceIdx) => (
-                        <li key={sourceIdx}>
-                          {source.filename}
-                          {formatPageRange(source) ? ` — ${formatPageRange(source)}` : ""}
-                        </li>
-                      ))}
-                    </ul>
+                    <button
+                      className="sources-toggle"
+                      onClick={() => toggleSources(idx)}
+                      aria-expanded={expandedSources.has(idx)}
+                    >
+                      Sources {expandedSources.has(idx) ? "▲" : "▼"}
+                    </button>
+                    {expandedSources.has(idx) && (
+                      <ul className="sources-list">
+                        {msg.sources.map((source, sourceIdx) => (
+                          <li key={sourceIdx}>
+                            {source.filename}
+                            {formatPageRange(source) ? ` — ${formatPageRange(source)}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
               </div>

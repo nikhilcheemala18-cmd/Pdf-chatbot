@@ -422,22 +422,29 @@ body {
 }
 
 .sources-block {
-  margin-top: 10px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  margin-top: 8px;
   font-size: 12.5px;
 }
 
-.sources-title {
+.sources-toggle {
+  background: none;
+  border: none;
   color: var(--text-muted);
   font-weight: 600;
-  margin-bottom: 4px;
+  font-size: 12.5px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.sources-toggle:hover {
+  color: var(--accent-hover);
 }
 
 .sources-list {
   list-style: none;
-  margin: 0;
-  padding: 0;
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   display: flex;
   flex-direction: column;
